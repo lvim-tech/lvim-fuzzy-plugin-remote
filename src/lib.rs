@@ -26,6 +26,7 @@ pub mod engine;
 pub mod ftp;
 pub mod sftp;
 pub mod sites;
+pub mod ui;
 
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -76,7 +77,8 @@ pub fn run() {
             Some("call") => {
                 let id = req["id"].clone();
                 let params = req["params"].clone();
-                let limit = Duration::from_secs(params["config"]["timeout"].as_u64().unwrap_or(9).clamp(1, 3600));
+                // a call may ask for more time (a walk of a whole server): `timeout` of the call, else the settings' (seconds)
+                let limit = Duration::from_secs(params["timeout"].as_u64().or(params["config"]["timeout"].as_u64()).unwrap_or(9).clamp(1, 3600));
                 let (tx, rx) = mpsc::channel();
                 if let Ok(mut ids) = IDS.lock() {
                     ids.push(id.clone());
@@ -107,7 +109,8 @@ pub fn run() {
                         }
                     }
                     let reply = match got {
-                        Some(Ok(ins)) => json!({"id": id, "result": [ins]}),
+                        // one instruction, or a list of them (the tool's buttons answer with a list)
+                        Some(Ok(ins)) => json!({"id": id, "result": if ins.is_array() { ins } else { json!([ins]) }}),
                         Some(Err(e)) => json!({"id": id, "error": e}),
                         // a hung engine (a dead mount, a stalled network): the tool is told, the call is left behind
                         None => json!({"id": id, "error": format!("no answer in {} s", limit.as_secs())}),
@@ -134,16 +137,105 @@ fn text<'a>(ctx: &'a Value, key: &str) -> Result<&'a str, String> {
     ctx[key].as_str().ok_or_else(|| format!("no `{key}`"))
 }
 
-/// The answer to one call.
+/// The passwords typed this session, by remote: a login that was refused asks once (through the prompt the machine has) and is tried again.
+fn passwords() -> &'static Mutex<std::collections::HashMap<String, String>> {
+    static P: std::sync::OnceLock<Mutex<std::collections::HashMap<String, String>>> = std::sync::OnceLock::new();
+    P.get_or_init(Default::default)
+}
+
+/// The settings with the password typed for `remote` (if any) in its entry.
+fn with_password(cfg: &Value, remote: &str) -> Value {
+    let mut c = cfg.clone();
+    if let Some(pw) = passwords().lock().ok().and_then(|m| m.get(remote).cloned()) {
+        if !c["remotes"].is_object() {
+            c["remotes"] = json!({});
+        }
+        if !c["remotes"][remote].is_object() {
+            c["remotes"][remote] = json!({});
+        }
+        c["remotes"][remote]["password"] = json!(pw);
+    }
+    c
+}
+
+/// The settings with every password typed so far (for a transfer, which runs as a program of its own).
+fn with_all_passwords(cfg: &Value) -> Value {
+    let names: Vec<String> = passwords().lock().map(|m| m.keys().cloned().collect()).unwrap_or_default();
+    names.iter().fold(cfg.clone(), |c, n| with_password(&c, n))
+}
+
+/// The answer to one call: a login that is refused (and no password typed for it yet) asks for the password and tries once more.
 pub fn answer(ctx: &Value) -> Result<Value, String> {
+    let r = answer_once(ctx);
+    if let (Err(e), Some(remote)) = (&r, ctx["remote"].as_str()) {
+        let login = e.contains("authentication failed") || e.contains("login as");
+        let known = passwords().lock().is_ok_and(|m| m.contains_key(remote));
+        if login && !known {
+            let got = {
+                let _w = waiting();
+                lvim_fuzzy_plugin::askpass::ask(&ctx["config"]["remotes"][remote], &format!("lvim — {remote}"), &format!("Password for {remote}"))
+            };
+            if let Ok(pw) = got.map(|p| p.trim_end().to_string()).and_then(|p| if p.is_empty() { Err("empty".to_string()) } else { Ok(p) }) {
+                if let Ok(mut m) = passwords().lock() {
+                    m.insert(remote.to_string(), pw);
+                }
+                return answer_once(ctx);
+            }
+        }
+    }
+    r
+}
+
+fn answer_once(ctx: &Value) -> Result<Value, String> {
     let call = ctx["call"].as_str().unwrap_or("");
+    if let Some(a) = ui::answer(call, ctx) {
+        return a;
+    }
     let cfg = &ctx["config"];
     if call == "remotes" {
         return Ok(remotes(cfg));
     }
     if call == "disconnect" {
-        engine::disconnect(text(ctx, "remote")?, cfg)?;
+        let remote = text(ctx, "remote")?;
+        engine::disconnect(remote, cfg)?;
+        if let Ok(mut m) = passwords().lock() {
+            m.remove(remote);
+        }
         return Ok(json!({"op": "done"}));
+    }
+    // what a tool needs to run transfers and keep copies of remote files, without knowing how the plugin does either
+    match call {
+        // the shell line that runs `steps` (each a list of `xfer` arguments, the verb first) one after the other
+        "xfer_line" => {
+            let steps: Vec<Vec<String>> = ctx["steps"].as_array().map(|a| a.iter().map(|s| s.as_array().map(|x| x.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default()).collect()).unwrap_or_default();
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            return Ok(json!({"op": "line", "line": xfer_line(&exe, &steps, &with_all_passwords(cfg))}));
+        }
+        "cache_file" => {
+            let p = engine::cache_file(text(ctx, "remote")?, text(ctx, "path")?, ctx["size"].as_u64().unwrap_or(0), ctx["mtime"].as_i64().unwrap_or(0));
+            return Ok(json!({"op": "path", "path": p}));
+        }
+        "cache_dir" => return Ok(json!({"op": "path", "path": engine::cache_dir()})),
+        // what the tool needs to know of each place: its kind (the icon), and the ssh way in where it has one (a tool may run a program there)
+        "places" => {
+            let mut m = serde_json::Map::new();
+            for r in remotes(cfg)["remotes"].as_array().into_iter().flatten() {
+                let (name, engine) = (r["name"].as_str().unwrap_or(""), r["engine"].as_str().unwrap_or("rclone"));
+                let site = &r["site"];
+                let ssh = if engine == "sftp" && site["host"].is_string() {
+                    json!({"host": site["host"], "user": site["user"], "port": site["port"], "key": site["key"]})
+                } else {
+                    Value::Null
+                };
+                m.insert(name.to_string(), json!({"kind": if engine == "rclone" { "cloud" } else if engine == "mount" { "mount" } else { "server" }, "ssh": ssh}));
+            }
+            return Ok(json!({"op": "places", "places": m}));
+        }
+        "prune" => {
+            engine::prune_cache(cfg["cache"].as_u64().unwrap_or(512));
+            return Ok(json!({"op": "done"}));
+        }
+        _ => {}
     }
     if !["list", "stat", "mkdir", "rm", "mv", "cat", "chmod", "chown", "symlink", "users", "walk"].contains(&call) {
         return Err(format!("no such function: {call}"));
@@ -163,7 +255,8 @@ pub fn answer(ctx: &Value) -> Result<Value, String> {
     } else {
         cfg
     };
-    let be = backend(remote, cfg)?;
+    let with_pw = with_password(cfg, remote);
+    let be = backend(remote, &with_pw)?;
     Ok(match call {
         "list" => {
             // the path the engine really listed (an sftp `~` is the home directory): the tool shows that one
@@ -307,7 +400,7 @@ pub fn xfer(args: &[String]) -> i32 {
 /// signal) stops the work.
 pub fn xfer_command(exe: &Path, args: &[&str], config: &Value) -> std::process::Command {
     let mut c = std::process::Command::new(exe);
-    c.args(PLUGIN_ARGS).arg("xfer").args(args).env("LVIM_FUZZY_REMOTE_CONFIG", config.to_string());
+    c.arg("xfer").args(args).env("LVIM_FUZZY_REMOTE_CONFIG", config.to_string());
     c
 }
 
@@ -319,7 +412,7 @@ pub fn xfer_line(exe: &Path, steps: &[Vec<String>], config: &Value) -> String {
         .iter()
         .map(|s| {
             let args: Vec<String> = s.iter().map(|a| engine::quote(a)).collect();
-            format!("{} {} xfer {}", engine::quote(&exe.to_string_lossy()), PLUGIN_ARGS.join(" "), args.join(" "))
+            format!("{} xfer {}", engine::quote(&exe.to_string_lossy()), args.join(" "))
         })
         .collect();
     line.push_str(&parts.join(" && "));
@@ -328,33 +421,6 @@ pub fn xfer_line(exe: &Path, steps: &[Vec<String>], config: &Value) -> String {
 
 /// The engines that need no definition, each with the program it runs, if any (for `--list`: is it installed?).
 pub const BUILTIN_ENGINES: [(&str, Option<&str>); 4] = [("rclone", Some("rclone")), ("sftp", None), ("ftp", None), ("mount", None)];
-
-// ----- shipping inside the tools -----
-
-/// The arguments a tool is started with to BE this plugin: `<tool> --lvim-plugin remote`.
-pub const PLUGIN_ARGS: [&str; 2] = ["--lvim-plugin", "remote"];
-
-/// The plugin's `plugin.toml` as shipped.
-pub const MANIFEST: &str = include_str!("../plugin.toml");
-
-/// For a tool's `main`: if it was started to be this plugin (`--lvim-plugin remote`), be it (never returns): the service
-/// loop, or — `--lvim-plugin remote xfer …` — one transfer.
-pub fn run_if_asked(args: &[String]) {
-    if args.first().map(String::as_str) == Some(PLUGIN_ARGS[0]) && args.get(1).map(String::as_str) == Some(PLUGIN_ARGS[1]) {
-        if args.get(2).map(String::as_str) == Some("xfer") {
-            std::process::exit(xfer(&args[3..]));
-        }
-        run();
-        std::process::exit(0);
-    }
-}
-
-/// Write the plugin's `plugin.toml` into the shared plugins directory `root`, with `exe` answering as the plugin (see
-/// `lvim_fuzzy_plugin::bundled`): a tool calls this only when its config says `[plugins.lvim-fuzzy-plugin-remote] install = …`. Silent: a directory that cannot be written just means no remote plugin.
-pub fn ensure_installed(root: &Path, exe: &Path) {
-    let b = lvim_fuzzy_plugin::bundled::Bundled { name: "lvim-fuzzy-plugin-remote", version: env!("CARGO_PKG_VERSION"), manifest: MANIFEST };
-    let _ = lvim_fuzzy_plugin::bundled::ensure(root, &b, exe, &PLUGIN_ARGS.join(" "));
-}
 
 #[cfg(test)]
 mod tests {
@@ -565,7 +631,7 @@ mod tests {
         assert_eq!(std::fs::read(d.join("e.txt")).unwrap(), b"");
         let line = xfer_line(Path::new("/bin/lvim it"), &[vec!["mkdir".into(), "m".into(), "/a b".into()], vec!["rm".into(), "m".into(), "/x".into(), "dir".into()]], &cfg);
         assert!(line.starts_with("export LVIM_FUZZY_REMOTE_CONFIG='"), "{line}");
-        assert!(line.contains("'/bin/lvim it' --lvim-plugin remote xfer 'mkdir' 'm' '/a b' && '/bin/lvim it'"), "{line}");
+        assert!(line.contains("'/bin/lvim it' xfer 'mkdir' 'm' '/a b' && '/bin/lvim it'"), "{line}");
         // a verb with the wrong arguments is a usage error, not a panic
         assert_eq!(xfer(&["rm".into()]), 1);
         let _ = std::fs::remove_dir_all(&d);

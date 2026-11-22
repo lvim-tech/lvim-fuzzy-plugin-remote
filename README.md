@@ -8,6 +8,26 @@ remote is the plugin's configuration, so one setup serves every tool — and eac
 It is a `process` plugin (JSON lines) of the `lvim-fuzzy-plugin` host and ships **inside** `lvim-fuzzy-cli` and
 `lvim-fuzzy-commander`: a tool writes `~/.config/lvim-plugins/lvim-fuzzy-plugin-remote/plugin.toml` only when its config says so — `[plugins.lvim-fuzzy-plugin-remote] install = "bundled"` (or the path of a program that answers as the plugin). The prompt for an SSH key's passphrase is the plugin host's (`lvim_fuzzy_plugin::askpass`, shared with the git plugin).
 
+
+## Installation
+
+A plugin is a program of its own — no tool carries it. `./scripts/install.sh` builds it (`cargo build --release`), puts the program in
+`~/.local/bin/` and writes its `plugin.toml` (with `exec` pointing at that program) into the shared plugins directory
+`~/.config/lvim-plugins/lvim-fuzzy-plugin-remote/`; lvc, lfz and the Neovim picker find it there. The old `install = "bundled"` lines of a tool's
+config are gone (a tool refuses to start with one).
+
+## Where it is used
+
+| App | What for |
+|---|---|
+| **lvc** | the panels on a server, a cloud or a mount: browsing, copy / move / delete / permissions, the connections list and its form (`r` group) |
+| lfz, the Neovim picker | not used (the plugin is not loaded there) |
+
+## Its buttons
+
+`plugin.toml` places the group `r` (connections, new, change, delete): each an `[actions.*]` with `builtin = "remote-…"`, the operation lvc does.
+Move them in lvc's config (`[plugins.lvim-fuzzy-plugin-remote.keys] connections = "r k"`); a key somebody has is an error and lvc does not start.
+
 ## Engines
 
 | engine | what | serves |

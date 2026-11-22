@@ -556,6 +556,13 @@ impl Backend {
     /// Every entry under `path`, depth first, as (path relative to `path`, is a directory): for a finder. At most `limit`.
     pub fn walk(&self, path: &str, limit: usize, depth: usize) -> Result<Vec<(String, bool)>, String> {
         let mut out: Vec<(String, bool)> = Vec::new();
+        self.walk_each(path, limit, depth, |p, d| out.push((p.to_string(), d)))?;
+        Ok(out)
+    }
+
+    /// [`Backend::walk`], each entry given to `each` as soon as it is found (a finder shows them while the walk goes on). Returns how many.
+    pub fn walk_each(&self, path: &str, limit: usize, depth: usize, mut each: impl FnMut(&str, bool)) -> Result<usize, String> {
+        let mut n = 0usize;
         let mut stack: Vec<(String, String, usize)> = vec![(path.to_string(), String::new(), 0)];
         while let Some((dir, prefix, d)) = stack.pop() {
             let mut entries = match self.list(&dir) {
@@ -567,9 +574,10 @@ impl Backend {
             entries.sort_by(|a, b| b.name.cmp(&a.name));
             for e in entries {
                 let rel_path = if prefix.is_empty() { e.name.clone() } else { format!("{prefix}/{}", e.name) };
-                out.push((rel_path.clone(), e.dir));
-                if out.len() >= limit {
-                    return Ok(out);
+                each(&rel_path, e.dir);
+                n += 1;
+                if n >= limit {
+                    return Ok(n);
                 }
                 // a link to a directory is listed, not walked (no loops)
                 if e.dir && e.link.is_none() && d + 1 < depth {
@@ -577,7 +585,7 @@ impl Backend {
                 }
             }
         }
-        Ok(out)
+        Ok(n)
     }
 
     /// The first `limit` bytes of a file.

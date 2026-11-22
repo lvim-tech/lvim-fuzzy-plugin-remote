@@ -153,6 +153,12 @@ pub fn delete(root: &Path, name: &str) -> Result<bool, String> {
     Ok(had)
 }
 
+/// The names of the sites in the file, in the order they are written.
+pub fn names(root: &Path) -> Vec<String> {
+    let Ok(doc) = read(root) else { return Vec::new() };
+    doc.get("remotes").and_then(Item::as_table).map(|t| t.iter().map(|(k, _)| k.to_string()).collect()).unwrap_or_default()
+}
+
 /// The site `name` as written in the file (None: not there).
 pub fn load(root: &Path, name: &str) -> Option<Map<String, Value>> {
     let doc = read(root).ok()?;

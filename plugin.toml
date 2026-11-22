@@ -1,10 +1,11 @@
+places      = true   # serves places: the tools show its connections as folders (list, stat, mkdir, rm, mv, cat, get / put through `xfer`)
 description = "The files of another machine, a cloud or a mount as directories — served here, drawn by the tool"
 runtime     = "process"
 exec        = "./target/release/lvim-fuzzy-plugin-remote"
 build       = "cargo build --release"
-hosts       = ["lvim-fuzzy-commander", "lvim-fuzzy-cli", "lvim-fuzzy-picker"]
+hosts       = ["lvim-fuzzy-commander"]
 requires    = ["rclone|sshfs"]
-version     = "0.1.0"
+version     = "0.2.0"
 license     = "BSD-3-Clause"
 
 # EVERYTHING here is configuration. Override any key in ~/.config/lvim-plugins/lvim-fuzzy-plugin-remote.toml (every
@@ -59,3 +60,36 @@ enter   = "download"    # Enter on a remote file: "download" it to the folder of
 #   cat   = "adb shell head -c {limit} {path}"
 #   get   = "adb pull {path} {local}"
 #   put   = "adb push {local} {path}"
+
+# THE KEYS: the group `r`, placed here. Move any of them in the app's config: `[plugins.lvim-fuzzy-plugin-remote.keys]
+# connections = "r k"`; a place somebody has is an error and lvc does not start.
+[actions.connections]
+title = "connections"
+call = "ui_connections"
+group = "r"
+group_title = "remote"
+button = "c"
+
+[actions.list]
+title = "list"
+call = "ui_connections"
+group = "r"
+button = "l"
+
+[actions.add]
+title = "new"
+call = "ui_new"
+group = "r"
+button = "a"
+
+[actions.edit]
+title = "change"
+call = "ui_edit"
+group = "r"
+button = "e"
+
+[actions.delete]
+title = "delete"
+call = "ui_delete"
+group = "r"
+button = "d"

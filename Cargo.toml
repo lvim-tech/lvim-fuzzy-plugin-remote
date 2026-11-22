@@ -1,6 +1,6 @@
 [package]
 name = "lvim-fuzzy-plugin-remote"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "BSD-3-Clause"
 description = "The remote plugin of the lvim fuzzy tools: the files of another machine or a cloud (rclone, a mount, a command of your own) as directories; the tools draw them"
