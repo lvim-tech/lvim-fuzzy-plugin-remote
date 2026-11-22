@@ -6,7 +6,7 @@ directories: it lists, makes, moves, removes and transfers them. The tool that a
 remote is the plugin's configuration, so one setup serves every tool — and each tool may override it for itself.
 
 It is a `process` plugin (JSON lines) of the `lvim-fuzzy-plugin` host and ships **inside** `lvim-fuzzy-cli` and
-`lvim-fuzzy-commander`: whichever starts first writes `~/.config/lvim-plugins/lvim-fuzzy-plugin-remote/plugin.toml`.
+`lvim-fuzzy-commander`: a tool writes `~/.config/lvim-plugins/lvim-fuzzy-plugin-remote/plugin.toml` only when its config says so — `[plugins.lvim-fuzzy-plugin-remote] install = "bundled"` (or the path of a program that answers as the plugin). The prompt for an SSH key's passphrase is the plugin host's (`lvim_fuzzy_plugin::askpass`, shared with the git plugin).
 
 ## Engines
 

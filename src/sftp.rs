@@ -174,6 +174,46 @@ fn try_agent(sess: &Session, user: &str, wanted: &[Vec<u8>]) -> bool {
     order.into_iter().any(|id| agent.userauth(user, id).is_ok() && sess.authenticated())
 }
 
+/// Is the private key at `path` locked with a passphrase? A PEM key says so in its header, an OpenSSH one names its cipher in the first
+/// bytes of its body (`none` when it is not).
+fn key_encrypted(path: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else { return false };
+    let text = String::from_utf8_lossy(&bytes);
+    if text.contains("ENCRYPTED") {
+        return true;
+    }
+    if text.contains("BEGIN OPENSSH PRIVATE KEY") {
+        let body: String = text.lines().filter(|l| !l.starts_with("-----")).collect();
+        let raw = unbase64(&body);
+        let magic = b"openssh-key-v1\0";
+        if raw.starts_with(magic) && raw.len() >= magic.len() + 4 {
+            let rest = &raw[magic.len()..];
+            let n = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
+            if rest.len() >= 4 + n {
+                return &rest[4..4 + n] != b"none";
+            }
+        }
+    }
+    false
+}
+
+/// Ask for the passphrase of a locked key with the prompt of this machine and log in with it: the key goes to the ssh-agent (`ssh-add`
+/// reads every format), so nobody is asked again; without an agent the passphrase is kept in this process. `Ok(false)`: it did not log in.
+fn unlock(sess: &Session, user: &str, def: &Value, k: &Path, shown: &str, wanted: &[Vec<u8>]) -> Result<bool, String> {
+    let pp = crate::askpass::passphrase(def, shown).map_err(|why| format!("the key {shown} is locked and its passphrase was not given ({why})"))?;
+    if crate::askpass::add_to_agent(shown, &pp) && try_agent(sess, user, wanted) {
+        return Ok(true);
+    }
+    let public = PathBuf::from(format!("{shown}.pub"));
+    let public = public.exists().then_some(public);
+    if sess.userauth_pubkey_file(user, public.as_deref(), k, Some(&pp)).is_ok() && sess.authenticated() {
+        // no agent to hold it: kept in this process only
+        crate::askpass::remember(shown, &pp);
+        return Ok(true);
+    }
+    Err(format!("the passphrase of {shown} was not right (or the key cannot be read)"))
+}
+
 fn authenticate(sess: &Session, user: &str, g: &SshConfig, def: &Value) -> Result<(), String> {
     let keys: Vec<PathBuf> = match def["key"].as_str() {
         Some(k) => vec![tilde(k)],
@@ -191,22 +231,34 @@ fn authenticate(sess: &Session, user: &str, g: &SshConfig, def: &Value) -> Resul
     for k in keys.iter().filter(|k| k.exists()) {
         let shown = k.display().to_string();
         let configured = def["passphrase"].as_str();
+        // a locked key is known by its file (libssh2 cannot read every format and then says nothing of a passphrase): it is asked for first
+        if configured.is_none() && key_encrypted(k) {
+            if unlock(sess, user, def, k, &shown, &wanted)? {
+                return Ok(());
+            }
+            tried.push(shown);
+            continue;
+        }
         match sess.userauth_pubkey_file(user, None, k, configured) {
             Ok(()) if sess.authenticated() => return Ok(()),
             Ok(()) => {}
             Err(e) if configured.is_none() && e.message().to_lowercase().contains("passphrase") => {
-                let pp = crate::askpass::passphrase(def, &shown).map_err(|why| format!("the key {shown} is locked and its passphrase was not given ({why})"))?;
-                if crate::askpass::add_to_agent(&shown, &pp) && try_agent(sess, user, &wanted) {
+                if unlock(sess, user, def, k, &shown, &wanted)? {
                     return Ok(());
                 }
-                if sess.userauth_pubkey_file(user, None, k, Some(&pp)).is_ok() && sess.authenticated() {
-                    // no agent to hold it: kept in this process only
-                    crate::askpass::remember(&shown, &pp);
-                    return Ok(());
-                }
-                return Err(format!("the passphrase of {shown} was not right"));
             }
-            Err(_) => {}
+            // a format libssh2 cannot read (and no passphrase in it): ssh-add reads every format, and gives the key to the agent
+            Err(e) if e.message().to_lowercase().contains("unsupported") => {
+                if crate::askpass::add_to_agent(&shown, "") && try_agent(sess, user, &wanted) {
+                    return Ok(());
+                }
+                tried.push(format!("{shown}: {}", e.message()));
+                continue;
+            }
+            Err(e) => {
+                tried.push(format!("{shown}: {}", e.message()));
+                continue;
+            }
         }
         tried.push(shown);
     }
@@ -226,8 +278,22 @@ pub fn forget(name: &str) {
     }
 }
 
+/// One connection is made at a time for a name: a second call waits for the first one's (a passphrase is asked once, not once per call).
+fn connecting(name: &str) -> Arc<Mutex<()>> {
+    static L: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let m = L.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut m = m.lock().unwrap_or_else(|e| e.into_inner());
+    m.entry(name.to_string()).or_default().clone()
+}
+
 /// The connection of `name`, made on first use.
 fn conn(name: &str, def: &Value) -> Result<Shared, String> {
+    if let Some(c) = cache().lock().map_err(|e| e.to_string())?.get(name) {
+        return Ok(c.clone());
+    }
+    let lock = connecting(name);
+    let _one_at_a_time = lock.lock().unwrap_or_else(|e| e.into_inner());
+    // the call that was ahead may have made it
     if let Some(c) = cache().lock().map_err(|e| e.to_string())?.get(name) {
         return Ok(c.clone());
     }

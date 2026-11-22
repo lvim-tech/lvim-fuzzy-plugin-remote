@@ -37,6 +37,31 @@ use serde_json::{Value, json};
 
 use engine::{Way, backend, rclone_remotes};
 
+/// The calls that are being answered (their ids), and how many of them wait for a person: a call that waits (a passphrase prompt) is not
+/// given up on, and the host is told to wait too.
+static IDS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+static WAITING: AtomicUsize = AtomicUsize::new(0);
+
+/// Held while the plugin waits for a person: the calls in flight do not time out (the host is told, `{"id":N,"keepalive":SECS}`).
+pub struct Waiting;
+
+/// The plugin is going to wait for a person (a passphrase prompt): tell the host to give the calls in flight more time.
+pub fn waiting() -> Waiting {
+    WAITING.fetch_add(1, Ordering::SeqCst);
+    if let Ok(ids) = IDS.lock() {
+        for id in ids.iter() {
+            println!("{}", json!({"id": id, "keepalive": 300}));
+        }
+    }
+    Waiting
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        WAITING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// The plugin's loop: JSON lines on stdin, answers on stdout. Calls run side by side (two panels listing at once), each
 /// with its own time limit (`config.timeout`, seconds). Returns when stdin closes or a `quit` event comes.
 pub fn run() {
@@ -53,6 +78,9 @@ pub fn run() {
                 let params = req["params"].clone();
                 let limit = Duration::from_secs(params["config"]["timeout"].as_u64().unwrap_or(9).clamp(1, 3600));
                 let (tx, rx) = mpsc::channel();
+                if let Ok(mut ids) = IDS.lock() {
+                    ids.push(id.clone());
+                }
                 std::thread::spawn(move || {
                     let _ = tx.send(answer(&params));
                 });
@@ -60,11 +88,29 @@ pub fn run() {
                 inflight.fetch_add(1, Ordering::SeqCst);
                 let inflight = inflight.clone();
                 std::thread::spawn(move || {
-                    let reply = match rx.recv_timeout(limit) {
-                        Ok(Ok(ins)) => json!({"id": id, "result": [ins]}),
-                        Ok(Err(e)) => json!({"id": id, "error": e}),
+                    // the time limit does not run while a person is being waited for (a passphrase prompt)
+                    let start = std::time::Instant::now();
+                    let got = loop {
+                        match rx.recv_timeout(Duration::from_millis(100)) {
+                            Ok(v) => break Some(v),
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                if start.elapsed() >= limit && WAITING.load(Ordering::SeqCst) == 0 {
+                                    break None;
+                                }
+                            }
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break Some(Err("the call ended without an answer".to_string())),
+                        }
+                    };
+                    if let Ok(mut ids) = IDS.lock() {
+                        if let Some(at) = ids.iter().position(|x| *x == id) {
+                            ids.remove(at);
+                        }
+                    }
+                    let reply = match got {
+                        Some(Ok(ins)) => json!({"id": id, "result": [ins]}),
+                        Some(Err(e)) => json!({"id": id, "error": e}),
                         // a hung engine (a dead mount, a stalled network): the tool is told, the call is left behind
-                        Err(_) => json!({"id": id, "error": format!("no answer in {} s", limit.as_secs())}),
+                        None => json!({"id": id, "error": format!("no answer in {} s", limit.as_secs())}),
                     };
                     if let Ok(mut o) = out.lock() {
                         let _ = writeln!(o, "{reply}");
@@ -303,12 +349,11 @@ pub fn run_if_asked(args: &[String]) {
     }
 }
 
-/// Make sure the plugin is installed in the shared plugins directory `root` for the running tool (see
-/// `lvim_fuzzy_plugin::bundled`). Silent: a directory that cannot be written just means no remote plugin.
-pub fn ensure_installed(root: &Path) {
-    let Ok(exe) = std::env::current_exe() else { return };
+/// Write the plugin's `plugin.toml` into the shared plugins directory `root`, with `exe` answering as the plugin (see
+/// `lvim_fuzzy_plugin::bundled`): a tool calls this only when its config says `[plugins.lvim-fuzzy-plugin-remote] install = …`. Silent: a directory that cannot be written just means no remote plugin.
+pub fn ensure_installed(root: &Path, exe: &Path) {
     let b = lvim_fuzzy_plugin::bundled::Bundled { name: "lvim-fuzzy-plugin-remote", version: env!("CARGO_PKG_VERSION"), manifest: MANIFEST };
-    let _ = lvim_fuzzy_plugin::bundled::ensure(root, &b, &exe, &PLUGIN_ARGS.join(" "));
+    let _ = lvim_fuzzy_plugin::bundled::ensure(root, &b, exe, &PLUGIN_ARGS.join(" "));
 }
 
 #[cfg(test)]
