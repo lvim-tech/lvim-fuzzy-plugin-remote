@@ -1,0 +1,61 @@
+description = "The files of another machine, a cloud or a mount as directories — served here, drawn by the tool"
+runtime     = "process"
+exec        = "./target/release/lvim-fuzzy-plugin-remote"
+build       = "cargo build --release"
+hosts       = ["lvim-fuzzy-commander", "lvim-fuzzy-cli", "lvim-fuzzy-picker"]
+requires    = ["rclone|sshfs"]
+version     = "0.1.0"
+license     = "BSD-3-Clause"
+
+# EVERYTHING here is configuration. Override any key in ~/.config/lvim-plugins/lvim-fuzzy-plugin-remote.toml (every
+# tool) or in one tool's own config under [plugins.lvim-fuzzy-plugin-remote] (that tool only).
+[config]
+timeout = 9             # seconds a call may take before the tool is told "no answer" (a dead mount, a stalled network); the host gives up at 10
+cache   = 512           # MB of downloaded files kept (previews, edits) in ~/.cache/lvim-fuzzy-remote
+preview = 8             # MB: the biggest file downloaded just to be previewed
+enter   = "download"    # Enter on a remote file: "download" it to the folder of the other panel (FileZilla's double click), or "open" it:
+                        # download a copy into the cache and open it with the program for its type (an archive is entered either way)
+
+# REMOTES. A remote is a name; `engine` says what serves it. Without an entry a remote that `rclone listremotes` knows is
+# served by rclone (`rclone config` is where they are made: SFTP, FTP, S3, Google Drive, Dropbox, WebDAV, SMB, …).
+#
+#   [config.remotes.work]            # a server over SSH, mounted with sshfs
+#   engine  = "mount"
+#   mount   = "sshfs me@work.example.org: {mnt}"      # {mnt} = where it is mounted (in the cache)
+#   # root  = "/mnt/work"                              # or: it is mounted already, there
+#
+#   [config.remotes.photos]          # a cloud, mounted with rclone
+#   engine  = "mount"
+#   mount   = "rclone mount --daemon photos: {mnt}"
+#
+#   [config.remotes.camera]          # an engine of your own (below)
+#   engine  = "adb"
+
+#   [config.remotes.server]          # SFTP over SSH, libssh2: ~/.ssh/config understood (`ssh -G`), the ssh-agent first
+#   engine  = "sftp"
+#   host    = "work"                  # a name `ssh` knows, or a host name
+#   # port = 22   user = "me"   key = "~/.ssh/id_ed25519"   passphrase = "…"   password = "…"
+#   # strict_host_key = false         # accept a host key that is not in known_hosts (default: it must be there)
+#   # A key with a passphrase: if the ssh-agent has it, you are in at once; if not, the prompt of this machine opens (the pinentry
+#   # of ~/.gnupg/gpg-agent.conf — `ward` —, then `pinentry`, then $SSH_ASKPASS), the key is given to the agent, and nothing is
+#   # written down. To choose the prompt yourself:  pinentry = "/path/to/ward"   or   askpass = "my-prompt {prompt}"
+#
+#   [config.remotes.old]             # plain FTP (FTPS: use rclone)
+#   engine  = "ftp"
+#   host    = "ftp.example.org"
+#   # port = 21   user = "me"   password = "…"        # default: anonymous
+
+# ENGINES. Built in, no definition needed: rclone (the program: lsjson, copyto, moveto, deletefile, purge, mkdir, cat), sftp (SSH,
+# libssh2), ftp and mount (a directory the remote is mounted on; the files are ordinary files).
+# Your own are `kind = "command"`: shell command lines with {remote} {path} {to} {local} {limit} filled in (quoted).
+# `list` must print an rclone-lsjson list (Name, Size, IsDir, ModTime); `stat` one such object (nothing: not there).
+#
+#   [config.engines.adb]
+#   kind  = "command"
+#   list  = "adb-ls {path}"
+#   mkdir = "adb shell mkdir -p {path}"
+#   rm    = "adb shell rm -r {path}"
+#   mv    = "adb shell mv {path} {to}"
+#   cat   = "adb shell head -c {limit} {path}"
+#   get   = "adb pull {path} {local}"
+#   put   = "adb push {local} {path}"
