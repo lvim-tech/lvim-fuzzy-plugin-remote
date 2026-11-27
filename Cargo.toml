@@ -17,7 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 # the plugin host: the bundled install (the plugin ships inside lfz and lvc)
-lvim-fuzzy-plugin = { path = "../lvim-fuzzy-plugin", default-features = false }
+lvim-fuzzy-plugin = { git = "https://github.com/lvim-tech/lvim-fuzzy-plugin.git", default-features = false }
 serde_json = "1"
 libc = "0.2"
 # the connections made in the tools are written into the shared settings file, keeping the comments in it
