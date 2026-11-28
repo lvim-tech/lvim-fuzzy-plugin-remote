@@ -154,10 +154,7 @@ pub fn cache_dir() -> PathBuf {
         .join("lvim-fuzzy-remote")
 }
 
-/// A string for a shell: in single quotes.
-pub fn quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
+pub use lvim_fuzzy_plugin::types::quote;
 
 /// A template with `{name}` replaced by the quoted value of each variable.
 pub fn expand(template: &str, vars: &[(&str, &str)]) -> String {

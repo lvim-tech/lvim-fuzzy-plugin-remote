@@ -181,11 +181,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("lvim-remote-sites-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+    fn tmp(name: &str) -> lvim_fuzzy_plugin::testutil::TempDir {
+        lvim_fuzzy_plugin::testutil::TempDir::new("lvim-remote-sites", name)
     }
 
     fn fields(v: Value) -> Map<String, Value> {

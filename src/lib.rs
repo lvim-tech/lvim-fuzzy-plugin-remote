@@ -92,10 +92,17 @@ pub fn run() {
                 std::thread::spawn(move || {
                     // the time limit does not run while a person is being waited for (a passphrase prompt)
                     let start = std::time::Instant::now();
+                    let mut told = std::time::Instant::now();
                     let got = loop {
                         match rx.recv_timeout(Duration::from_millis(100)) {
                             Ok(v) => break Some(v),
                             Err(mpsc::RecvTimeoutError::Timeout) => {
+                                // a call that runs longer than the host's own limit (10 s) is alive, not stuck: the host is told every few
+                                // seconds, so it does not stop the whole plugin (and every connection it keeps) for one slow listing
+                                if told.elapsed() >= Duration::from_secs(4) {
+                                    println!("{}", json!({"id": id, "keepalive": 15}));
+                                    told = std::time::Instant::now();
+                                }
                                 if start.elapsed() >= limit && WAITING.load(Ordering::SeqCst) == 0 {
                                     break None;
                                 }
@@ -103,11 +110,10 @@ pub fn run() {
                             Err(mpsc::RecvTimeoutError::Disconnected) => break Some(Err("the call ended without an answer".to_string())),
                         }
                     };
-                    if let Ok(mut ids) = IDS.lock() {
-                        if let Some(at) = ids.iter().position(|x| *x == id) {
+                    if let Ok(mut ids) = IDS.lock()
+                        && let Some(at) = ids.iter().position(|x| *x == id) {
                             ids.remove(at);
                         }
-                    }
                     let reply = match got {
                         // one instruction, or a list of them (the tool's buttons answer with a list)
                         Some(Ok(ins)) => json!({"id": id, "result": if ins.is_array() { ins } else { json!([ins]) }}),
@@ -209,7 +215,16 @@ fn answer_once(ctx: &Value) -> Result<Value, String> {
         "xfer_line" => {
             let steps: Vec<Vec<String>> = ctx["steps"].as_array().map(|a| a.iter().map(|s| s.as_array().map(|x| x.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default()).collect()).unwrap_or_default();
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            return Ok(json!({"op": "line", "line": xfer_line(&exe, &steps, &with_all_passwords(cfg))}));
+            // the settings (and the passwords in them) go in the ENVIRONMENT of the job, never in the line: a line is the argument of `sh -c`,
+            // which any user of the machine can read in `ps`
+            let all = with_all_passwords(cfg);
+            if ctx["env"].as_bool() == Some(true) {
+                return Ok(json!({"op": "line", "line": xfer_line(&exe, &steps), "env": xfer_env(&all)}));
+            }
+            // a tool that does not say it takes the environment (an lvc from before) gets the line the way it always was, with the settings in it:
+            // it keeps working until it is installed again — and the passwords are in its `ps` until then (the new one asks with `env: true`)
+            let line = format!("export LVIM_FUZZY_REMOTE_CONFIG={}; {}", engine::quote(&all.to_string()), xfer_line(&exe, &steps));
+            return Ok(json!({"op": "line", "line": line}));
         }
         "cache_file" => {
             let p = engine::cache_file(text(ctx, "remote")?, text(ctx, "path")?, ctx["size"].as_u64().unwrap_or(0), ctx["mtime"].as_i64().unwrap_or(0));
@@ -404,10 +419,9 @@ pub fn xfer_command(exe: &Path, args: &[&str], config: &Value) -> std::process::
     c
 }
 
-/// A shell line that runs several `xfer` verbs in a row (`export …; a && b && c`): each a list of arguments, the first
-/// being the verb. The tools run it with `sh -c` as one job.
-pub fn xfer_line(exe: &Path, steps: &[Vec<String>], config: &Value) -> String {
-    let mut line = format!("export LVIM_FUZZY_REMOTE_CONFIG={}; ", engine::quote(&config.to_string()));
+/// A shell line that runs several `xfer` verbs in a row (`a && b && c`): each a list of arguments, the first being the verb. The tools
+/// run it with `sh -c` as one job, with [`xfer_env`] in its environment (the line itself holds no settings and no passwords).
+pub fn xfer_line(exe: &Path, steps: &[Vec<String>]) -> String {
     let parts: Vec<String> = steps
         .iter()
         .map(|s| {
@@ -415,8 +429,12 @@ pub fn xfer_line(exe: &Path, steps: &[Vec<String>], config: &Value) -> String {
             format!("{} xfer {}", engine::quote(&exe.to_string_lossy()), args.join(" "))
         })
         .collect();
-    line.push_str(&parts.join(" && "));
-    line
+    parts.join(" && ")
+}
+
+/// The environment the `xfer_line` job runs with: the settings, as the `xfer` verbs read them.
+pub fn xfer_env(config: &Value) -> Value {
+    json!({ "LVIM_FUZZY_REMOTE_CONFIG": config.to_string() })
 }
 
 /// The engines that need no definition, each with the program it runs, if any (for `--list`: is it installed?).
@@ -426,10 +444,8 @@ pub const BUILTIN_ENGINES: [(&str, Option<&str>); 4] = [("rclone", Some("rclone"
 mod tests {
     use super::*;
 
-    fn tmp(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("lvim-fuzzy-plugin-remote-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        d
+    fn tmp(name: &str) -> lvim_fuzzy_plugin::testutil::TempDir {
+        lvim_fuzzy_plugin::testutil::TempDir::new("lvim-fuzzy-plugin-remote", name)
     }
 
     fn call(c: &str, remote: &str, path: &str, cfg: Value, extra: Value) -> Result<Value, String> {
@@ -487,7 +503,7 @@ mod tests {
             "remotes": {"box": {"engine": "mine"}},
             "engines": {"mine": {
                 "kind": "command",
-                "list": format!("printf '%s' '[{{\"Name\":\"x.txt\",\"Size\":3,\"IsDir\":false,\"ModTime\":\"2026-11-22T10:00:00Z\"}},{{\"Name\":\"d\",\"IsDir\":true,\"Size\":-1}}]'"),
+                "list": "printf '%s' '[{\"Name\":\"x.txt\",\"Size\":3,\"IsDir\":false,\"ModTime\":\"2026-11-22T10:00:00Z\"},{\"Name\":\"d\",\"IsDir\":true,\"Size\":-1}]'",
                 "mkdir": format!("mkdir -p {}/{{path}}", d.display()),
             }}
         });
@@ -589,7 +605,7 @@ mod tests {
     fn a_site_given_with_the_call_is_the_remote_and_the_cache_names_are_stable() {
         let d = tmp("site");
         std::fs::write(d.join("z.txt"), "z").unwrap();
-        let v = call("list", "quick", "/", json!({}), json!({"site": {"engine": "mount", "root": d}})).unwrap();
+        let v = call("list", "quick", "/", json!({}), json!({"site": {"engine": "mount", "root": d.to_path_buf()}})).unwrap();
         assert_eq!(v["entries"][0]["name"], "z.txt");
         let a = engine::cache_file("w", "/srv/a b.txt", 5, 7);
         assert_eq!(a, engine::cache_file("w", "/srv/a b.txt", 5, 7));
@@ -629,8 +645,17 @@ mod tests {
         be.symlink("e.txt", "/lnk").unwrap();
         assert_eq!(std::fs::read_link(d.join("lnk")).unwrap().to_str(), Some("e.txt"));
         assert_eq!(std::fs::read(d.join("e.txt")).unwrap(), b"");
-        let line = xfer_line(Path::new("/bin/lvim it"), &[vec!["mkdir".into(), "m".into(), "/a b".into()], vec!["rm".into(), "m".into(), "/x".into(), "dir".into()]], &cfg);
-        assert!(line.starts_with("export LVIM_FUZZY_REMOTE_CONFIG='"), "{line}");
+        let line = xfer_line(Path::new("/bin/lvim it"), &[vec!["mkdir".into(), "m".into(), "/a b".into()], vec!["rm".into(), "m".into(), "/x".into(), "dir".into()]]);
+        // an old caller (no `env: true`) gets the settings in the line, as before; the new one does not
+        let old = answer(&json!({"call": "xfer_line", "steps": [["mkdir", "m", "/a"]], "config": cfg.clone()})).unwrap();
+        assert!(old["line"].as_str().unwrap().starts_with("export LVIM_FUZZY_REMOTE_CONFIG='"), "{old}");
+        assert!(old.get("env").is_none());
+        let new = answer(&json!({"call": "xfer_line", "steps": [["mkdir", "m", "/a"]], "config": cfg.clone(), "env": true})).unwrap();
+        assert!(!new["line"].as_str().unwrap().contains("LVIM_FUZZY_REMOTE_CONFIG"));
+        assert!(new["env"]["LVIM_FUZZY_REMOTE_CONFIG"].is_string());
+        // the settings are in the environment, never in the line (which `ps` shows)
+        assert!(!line.contains("LVIM_FUZZY_REMOTE_CONFIG"), "{line}");
+        assert_eq!(xfer_env(&cfg)["LVIM_FUZZY_REMOTE_CONFIG"], cfg.to_string());
         assert!(line.contains("'/bin/lvim it' xfer 'mkdir' 'm' '/a b' && '/bin/lvim it'"), "{line}");
         // a verb with the wrong arguments is a usage error, not a panic
         assert_eq!(xfer(&["rm".into()]), 1);

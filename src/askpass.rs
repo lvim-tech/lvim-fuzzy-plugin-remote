@@ -51,11 +51,16 @@ pub fn add_to_agent(key: &str, passphrase: &str) -> bool {
     let _ = std::fs::remove_file(&used);
     // the passphrase is given ONCE: ssh-add asks again and again after a wrong one (it never ends by itself), so the second ask fails
     let body = format!("#!/bin/sh\nif [ -e '{u}' ]; then exit 1; fi\n: > '{u}'\nprintf '%s\\n' \"$LVIM_REMOTE_PASSPHRASE\"\n", u = used.display());
-    if std::fs::write(&script, body).is_err() {
-        return false;
+    // a NEW file, private from the start (never through a link left at that name)
+    let _ = std::fs::remove_file(&script);
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let made = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(&script).and_then(|mut f| f.write_all(body.as_bytes()));
+        if made.is_err() {
+            return false;
+        }
     }
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700));
     let path = match key.strip_prefix("~/") {
         Some(r) => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(r),
         None => PathBuf::from(key),
@@ -99,7 +104,7 @@ mod tests {
 
     #[test]
     fn a_passphrase_that_was_asked_for_is_kept_for_this_process() {
-        let d = std::env::temp_dir().join(format!("lvim-remote-askpass-keep-{}", std::process::id()));
+        let d = lvim_fuzzy_plugin::testutil::TempDir::new("lvim-remote-askpass-keep", "t");
         let key = format!("{}/k1", d.display());
         let got = passphrase(&serde_json::json!({"askpass": "printf 'from-askpass\\n' #"}), &key).unwrap();
         assert_eq!(got, "from-askpass");

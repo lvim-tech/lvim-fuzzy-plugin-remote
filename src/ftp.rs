@@ -37,13 +37,11 @@ fn connect(name: &str, def: &Value) -> Result<FtpStream, String> {
 
 /// Close the connection of `name` (the next call makes a new one).
 pub fn forget(name: &str) {
-    if let Ok(mut m) = cache().lock() {
-        if let Some(c) = m.remove(name) {
-            if let Ok(mut f) = c.lock() {
+    if let Ok(mut m) = cache().lock()
+        && let Some(c) = m.remove(name)
+            && let Ok(mut f) = c.lock() {
                 let _ = f.quit();
             }
-        }
-    }
 }
 
 fn conn(name: &str, def: &Value) -> Result<Shared, String> {

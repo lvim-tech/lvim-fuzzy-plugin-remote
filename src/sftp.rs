@@ -122,7 +122,8 @@ fn check_host_key(sess: &Session, host: &str, port: u16, g: &SshConfig, def: &Va
     match kh.check_port(host, port, key) {
         CheckResult::Match => Ok(()),
         CheckResult::Mismatch => Err(format!("{host}: the host key CHANGED since it was stored in known_hosts (refusing to connect)")),
-        CheckResult::NotFound | CheckResult::Failure if def["strict_host_key"].as_bool() == Some(false) => Ok(()),
+        // only a host that is simply not known yet is let through (a check that FAILED is no answer)
+        CheckResult::NotFound if def["strict_host_key"].as_bool() == Some(false) => Ok(()),
         CheckResult::NotFound => Err(format!("{host}: the host key is not in known_hosts — connect once with `ssh {host}` to store it")),
         CheckResult::Failure => Err(format!("{host}: the host key could not be checked")),
     }
@@ -459,7 +460,7 @@ pub fn cat(name: &str, def: &Value, path: &str, limit: u64) -> Result<Vec<u8>, S
     let mut out = Vec::new();
     with(name, def, |c| {
         out.clear();
-        let f = c.sftp.open(&abs(c, path))?;
+        let f = c.sftp.open(abs(c, path))?;
         f.take(limit).read_to_end(&mut out)?;
         Ok(())
     })?;
@@ -577,7 +578,7 @@ mod tests {
         assert_eq!(unbase64("AAAA"), vec![0, 0, 0]);
         assert_eq!(unbase64("TWFu"), b"Man".to_vec());
         assert_eq!(unbase64("TWE="), b"Ma".to_vec());
-        let d = std::env::temp_dir().join(format!("lvim-remote-pub-{}", std::process::id()));
+        let d = lvim_fuzzy_plugin::testutil::TempDir::new("lvim-remote-pub", "t");
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("k.pub"), "ssh-ed25519 TWFu comment\n").unwrap();
         assert_eq!(pub_blob(&d.join("k")), Some(b"Man".to_vec()));

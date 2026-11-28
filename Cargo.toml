@@ -5,7 +5,7 @@ edition = "2024"
 license = "BSD-3-Clause"
 description = "The remote plugin of the lvim fuzzy tools: the files of another machine or a cloud (rclone, a mount, a command of your own) as directories; the tools draw them"
 repository = "https://github.com/lvim-tech/lvim-fuzzy-plugin-remote"
-rust-version = "1.85"
+rust-version = "1.88"
 
 [lib]
 name = "lvim_fuzzy_plugin_remote"
