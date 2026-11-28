@@ -27,7 +27,8 @@ fn connect(name: &str, def: &Value) -> Result<FtpStream, String> {
     let host = def["host"].as_str().unwrap_or(name);
     let port = def["port"].as_u64().unwrap_or(21) as u16;
     let addr = (host, port).to_socket_addrs().map_err(|e| format!("{host}: {e}"))?.next().ok_or_else(|| format!("{host}: no address"))?;
-    let mut ftp = FtpStream::connect_timeout(addr, Duration::from_secs(def["connect_timeout"].as_u64().unwrap_or(8))).map_err(|e| format!("{host}:{port}: {e}"))?;
+    let mut ftp =
+        FtpStream::connect_timeout(addr, Duration::from_secs(def["connect_timeout"].as_u64().unwrap_or(8))).map_err(|e| format!("{host}:{port}: {e}"))?;
     let user = def["user"].as_str().unwrap_or("anonymous");
     let pass = def["password"].as_str().unwrap_or("anonymous@");
     ftp.login(user, pass).map_err(|e| format!("{host}: login as {user}: {e}"))?;
@@ -39,9 +40,10 @@ fn connect(name: &str, def: &Value) -> Result<FtpStream, String> {
 pub fn forget(name: &str) {
     if let Ok(mut m) = cache().lock()
         && let Some(c) = m.remove(name)
-            && let Ok(mut f) = c.lock() {
-                let _ = f.quit();
-            }
+        && let Ok(mut f) = c.lock()
+    {
+        let _ = f.quit();
+    }
 }
 
 fn conn(name: &str, def: &Value) -> Result<Shared, String> {

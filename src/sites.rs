@@ -193,7 +193,8 @@ mod tests {
     fn a_site_is_saved_changed_and_deleted_and_the_comments_stay() {
         let d = tmp("save");
         std::fs::write(file(&d), "# my own note\ntimeout = 5\n\n[remotes.old]\nengine = \"ftp\" # keep\nhost = \"h\"\n").unwrap();
-        save(&d, "work", &fields(json!({"engine": "sftp", "host": "work.example.org", "port": 2222, "user": "me", "key": "", "strict_host_key": false}))).unwrap();
+        save(&d, "work", &fields(json!({"engine": "sftp", "host": "work.example.org", "port": 2222, "user": "me", "key": "", "strict_host_key": false})))
+            .unwrap();
         let text = std::fs::read_to_string(file(&d)).unwrap();
         assert!(text.contains("# my own note") && text.contains("# keep") && text.contains("timeout = 5"), "{text}");
         let w = load(&d, "work").unwrap();

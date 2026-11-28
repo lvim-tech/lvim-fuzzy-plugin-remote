@@ -127,13 +127,26 @@ pub fn prune_cache(limit_mb: u64) {
 
 /// The engine that serves a remote, with what it needs.
 pub enum Backend {
-    Rclone { remote: String },
+    Rclone {
+        remote: String,
+    },
     /// SFTP over SSH (libssh2): the remote's name and its entry of the configuration.
-    Sftp { name: String, def: Value },
+    Sftp {
+        name: String,
+        def: Value,
+    },
     /// plain FTP
-    Ftp { name: String, def: Value },
-    Mount { root: PathBuf },
-    Command { remote: String, spec: Value },
+    Ftp {
+        name: String,
+        def: Value,
+    },
+    Mount {
+        root: PathBuf,
+    },
+    Command {
+        remote: String,
+        spec: Value,
+    },
 }
 
 /// Which way a transfer goes.
@@ -454,7 +467,9 @@ impl Backend {
                 let p = root.join(rel(path));
                 if dir { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) }.map_err(|e| e.to_string())
             }
-            Backend::Command { remote, spec } => sh(&expand(Self::cmd(spec, "rm", remote)?, &[("remote", remote), ("path", path), ("dir", if dir { "1" } else { "" })])).map(|_| ()),
+            Backend::Command { remote, spec } => {
+                sh(&expand(Self::cmd(spec, "rm", remote)?, &[("remote", remote), ("path", path), ("dir", if dir { "1" } else { "" })])).map(|_| ())
+            }
         }
     }
 
@@ -487,7 +502,9 @@ impl Backend {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(root.join(rel(path)), std::fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())
             }
-            Backend::Command { remote, spec } => sh(&expand(Self::cmd(spec, "chmod", remote)?, &[("remote", remote), ("path", path), ("mode", &format!("{mode:o}"))])).map(|_| ()),
+            Backend::Command { remote, spec } => {
+                sh(&expand(Self::cmd(spec, "chmod", remote)?, &[("remote", remote), ("path", path), ("mode", &format!("{mode:o}"))])).map(|_| ())
+            }
             Backend::Rclone { remote } => Err(format!("remote `{remote}`: rclone cannot set permissions — use the `sftp` engine for it")),
         }
     }
@@ -497,11 +514,15 @@ impl Backend {
         let ids = |be: &Backend| -> Result<(Option<u32>, Option<u32>), String> {
             let (users, groups) = be.users()?;
             let u = match user {
-                Some(n) => Some(users.iter().find(|x| x.name == n).map(|x| x.uid).or_else(|| n.parse().ok()).ok_or_else(|| format!("no user `{n}` on the remote"))?),
+                Some(n) => {
+                    Some(users.iter().find(|x| x.name == n).map(|x| x.uid).or_else(|| n.parse().ok()).ok_or_else(|| format!("no user `{n}` on the remote"))?)
+                }
                 None => None,
             };
             let g = match group {
-                Some(n) => Some(groups.iter().find(|x| x.name == n).map(|x| x.gid).or_else(|| n.parse().ok()).ok_or_else(|| format!("no group `{n}` on the remote"))?),
+                Some(n) => {
+                    Some(groups.iter().find(|x| x.name == n).map(|x| x.gid).or_else(|| n.parse().ok()).ok_or_else(|| format!("no group `{n}` on the remote"))?)
+                }
                 None => None,
             };
             Ok((u, g))
@@ -518,7 +539,11 @@ impl Backend {
                 let r = unsafe { libc::lchown(c.as_ptr(), u.map(|x| x as libc::uid_t).unwrap_or(u32::MAX), g.map(|x| x as libc::gid_t).unwrap_or(u32::MAX)) };
                 if r == 0 { Ok(()) } else { Err(std::io::Error::last_os_error().to_string()) }
             }
-            Backend::Command { remote, spec } => sh(&expand(Self::cmd(spec, "chown", remote)?, &[("remote", remote), ("path", path), ("user", user.unwrap_or("")), ("group", group.unwrap_or(""))])).map(|_| ()),
+            Backend::Command { remote, spec } => sh(&expand(
+                Self::cmd(spec, "chown", remote)?,
+                &[("remote", remote), ("path", path), ("user", user.unwrap_or("")), ("group", group.unwrap_or(""))],
+            ))
+            .map(|_| ()),
             Backend::Ftp { .. } | Backend::Rclone { .. } => Err("this engine cannot change the owner — use the `sftp` engine for it".into()),
         }
     }
@@ -528,7 +553,9 @@ impl Backend {
         match self {
             Backend::Sftp { name, def } => crate::sftp::symlink(name, def, target, path),
             Backend::Mount { root } => std::os::unix::fs::symlink(target, root.join(rel(path))).map_err(|e| e.to_string()),
-            Backend::Command { remote, spec } => sh(&expand(Self::cmd(spec, "symlink", remote)?, &[("remote", remote), ("path", path), ("target", target)])).map(|_| ()),
+            Backend::Command { remote, spec } => {
+                sh(&expand(Self::cmd(spec, "symlink", remote)?, &[("remote", remote), ("path", path), ("target", target)])).map(|_| ())
+            }
             Backend::Ftp { .. } | Backend::Rclone { .. } => Err("this engine cannot make symbolic links — use the `sftp` engine for it".into()),
         }
     }
@@ -541,8 +568,36 @@ impl Backend {
             // your own engine may print them: `{"users":[{"name","uid","gid"}],"groups":[{"name","gid","members"}]}`
             let out = sh(&expand(c, &[("remote", remote)]))?;
             let v: Value = serde_json::from_slice(&out).map_err(|e| format!("`users`: {e}"))?;
-            let users = v["users"].as_array().map(|a| a.iter().filter_map(|u| Some(User { name: u["name"].as_str()?.into(), uid: u["uid"].as_u64()? as u32, gid: u["gid"].as_u64().unwrap_or(0) as u32, real: u["real"].as_bool().unwrap_or(true) })).collect()).unwrap_or_default();
-            let groups = v["groups"].as_array().map(|a| a.iter().filter_map(|g| Some(Group { name: g["name"].as_str()?.into(), gid: g["gid"].as_u64()? as u32, members: g["members"].as_array().map(|m| m.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(), real: g["real"].as_bool().unwrap_or(true) })).collect()).unwrap_or_default();
+            let users = v["users"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|u| {
+                            Some(User {
+                                name: u["name"].as_str()?.into(),
+                                uid: u["uid"].as_u64()? as u32,
+                                gid: u["gid"].as_u64().unwrap_or(0) as u32,
+                                real: u["real"].as_bool().unwrap_or(true),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let groups = v["groups"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|g| {
+                            Some(Group {
+                                name: g["name"].as_str()?.into(),
+                                gid: g["gid"].as_u64()? as u32,
+                                members: g["members"].as_array().map(|m| m.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+                                real: g["real"].as_bool().unwrap_or(true),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             return Ok((users, groups));
         }
         let passwd = self.cat("/etc/passwd", 4 << 20).map_err(|e| format!("/etc/passwd: {e}"))?;
@@ -671,11 +726,7 @@ fn rclone_copy(src: &str, dst: &str, progress: &mut dyn FnMut(u64, u64)) -> Resu
         }
     }
     let st = child.wait().map_err(|e| e.to_string())?;
-    if st.success() {
-        Ok(())
-    } else {
-        Err(errors.last().cloned().unwrap_or_else(|| format!("rclone failed ({st})")))
-    }
+    if st.success() { Ok(()) } else { Err(errors.last().cloned().unwrap_or_else(|| format!("rclone failed ({st})"))) }
 }
 
 fn tree_size(p: &Path) -> u64 {

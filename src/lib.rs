@@ -111,9 +111,10 @@ pub fn run() {
                         }
                     };
                     if let Ok(mut ids) = IDS.lock()
-                        && let Some(at) = ids.iter().position(|x| *x == id) {
-                            ids.remove(at);
-                        }
+                        && let Some(at) = ids.iter().position(|x| *x == id)
+                    {
+                        ids.remove(at);
+                    }
                     let reply = match got {
                         // one instruction, or a list of them (the tool's buttons answer with a list)
                         Some(Ok(ins)) => json!({"id": id, "result": if ins.is_array() { ins } else { json!([ins]) }}),
@@ -213,7 +214,12 @@ fn answer_once(ctx: &Value) -> Result<Value, String> {
     match call {
         // the shell line that runs `steps` (each a list of `xfer` arguments, the verb first) one after the other
         "xfer_line" => {
-            let steps: Vec<Vec<String>> = ctx["steps"].as_array().map(|a| a.iter().map(|s| s.as_array().map(|x| x.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default()).collect()).unwrap_or_default();
+            let steps: Vec<Vec<String>> = ctx["steps"]
+                .as_array()
+                .map(|a| {
+                    a.iter().map(|s| s.as_array().map(|x| x.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default()).collect()
+                })
+                .unwrap_or_default();
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             // the settings (and the passwords in them) go in the ENVIRONMENT of the job, never in the line: a line is the argument of `sh -c`,
             // which any user of the machine can read in `ps`
@@ -242,7 +248,10 @@ fn answer_once(ctx: &Value) -> Result<Value, String> {
                 } else {
                     Value::Null
                 };
-                m.insert(name.to_string(), json!({"kind": if engine == "rclone" { "cloud" } else if engine == "mount" { "mount" } else { "server" }, "ssh": ssh}));
+                m.insert(
+                    name.to_string(),
+                    json!({"kind": if engine == "rclone" { "cloud" } else if engine == "mount" { "mount" } else { "server" }, "ssh": ssh}),
+                );
             }
             return Ok(json!({"op": "places", "places": m}));
         }
@@ -572,7 +581,8 @@ mod tests {
         std::fs::write(d.join("a/b/g.txt"), "y").unwrap();
         // the remote machine's own users and groups (the mount's /etc), the current ids among them
         let (uid, gid) = (std::fs::metadata(&d).unwrap().uid(), std::fs::metadata(&d).unwrap().gid());
-        std::fs::write(d.join("etc/passwd"), format!("root:x:0:0:r:/root:/bin/sh\nme:x:{uid}:{gid}:m:/home/me:/bin/zsh\ndaemon:x:2:2::/:/usr/sbin/nologin\n")).unwrap();
+        std::fs::write(d.join("etc/passwd"), format!("root:x:0:0:r:/root:/bin/sh\nme:x:{uid}:{gid}:m:/home/me:/bin/zsh\ndaemon:x:2:2::/:/usr/sbin/nologin\n"))
+            .unwrap();
         std::fs::write(d.join("etc/group"), format!("root:x:0:\nstaff:x:{gid}:me,other\nsys:x:3:\n")).unwrap();
         let cfg = mounted(&d);
         let u = call("users", "m", "/", cfg.clone(), json!({})).unwrap();
@@ -629,7 +639,10 @@ mod tests {
     #[test]
     fn a_mount_made_in_the_form_gets_its_command() {
         let c = |v: Value| engine::mount_command(&v);
-        assert_eq!(c(json!({"via": "sshfs", "host": "work", "user": "me", "port": 2222, "key": "~/.ssh/id_a", "folder": "/srv"})).as_deref(), Some("sshfs me@work:/srv {mnt} -o reconnect,ServerAliveInterval=15,port=2222,IdentityFile=~/.ssh/id_a"));
+        assert_eq!(
+            c(json!({"via": "sshfs", "host": "work", "user": "me", "port": 2222, "key": "~/.ssh/id_a", "folder": "/srv"})).as_deref(),
+            Some("sshfs me@work:/srv {mnt} -o reconnect,ServerAliveInterval=15,port=2222,IdentityFile=~/.ssh/id_a")
+        );
         assert_eq!(c(json!({"via": "sshfs", "host": "work"})).as_deref(), Some("sshfs work: {mnt} -o reconnect,ServerAliveInterval=15"));
         assert_eq!(c(json!({"via": "rclone", "remote": "gdrive:", "folder": "docs"})).as_deref(), Some("rclone mount --daemon 'gdrive:docs' {mnt}"));
         // no host / no remote / your own command: nothing is made
@@ -645,7 +658,8 @@ mod tests {
         be.symlink("e.txt", "/lnk").unwrap();
         assert_eq!(std::fs::read_link(d.join("lnk")).unwrap().to_str(), Some("e.txt"));
         assert_eq!(std::fs::read(d.join("e.txt")).unwrap(), b"");
-        let line = xfer_line(Path::new("/bin/lvim it"), &[vec!["mkdir".into(), "m".into(), "/a b".into()], vec!["rm".into(), "m".into(), "/x".into(), "dir".into()]]);
+        let line =
+            xfer_line(Path::new("/bin/lvim it"), &[vec!["mkdir".into(), "m".into(), "/a b".into()], vec!["rm".into(), "m".into(), "/x".into(), "dir".into()]]);
         // an old caller (no `env: true`) gets the settings in the line, as before; the new one does not
         let old = answer(&json!({"call": "xfer_line", "steps": [["mkdir", "m", "/a"]], "config": cfg.clone()})).unwrap();
         assert!(old["line"].as_str().unwrap().starts_with("export LVIM_FUZZY_REMOTE_CONFIG='"), "{old}");

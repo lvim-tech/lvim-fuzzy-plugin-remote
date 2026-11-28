@@ -52,10 +52,9 @@ fn fields_of(ty: usize) -> Vec<(&'static str, &'static str, Pick, &'static str)>
             ("folder", "Open folder", Pick::No, "empty: your home folder on the server"),
         ],
         4 => vec![("remote", "Remote", Pick::Remotes, "one made with `rclone config`"), ("folder", "Open folder", Pick::No, "empty: its top")],
-        _ => vec![
-            ("mount", "Mount command", Pick::No, "e.g. sshfs me@host: {mnt}"),
-            ("root", "Mounted on", Pick::No, "or: the folder it is mounted on already"),
-        ],
+        _ => {
+            vec![("mount", "Mount command", Pick::No, "e.g. sshfs me@host: {mnt}"), ("root", "Mounted on", Pick::No, "or: the folder it is mounted on already")]
+        }
     }
 }
 
@@ -111,7 +110,9 @@ fn connections(ctx: &Value) -> Ans {
     let on: Vec<String> = ctx["places"].as_array().map(|a| a.iter().filter_map(|p| p["remote"].as_str().map(str::to_string)).collect()).unwrap_or_default();
     let list = all_remotes();
     if list.is_empty() {
-        return Ok(json!([{"op": "text", "title": "No remote connections", "text": "`r a` makes one here (SFTP, FTP, an rclone remote, a mount).\nThe remotes of `rclone config` are listed too."}]));
+        return Ok(
+            json!([{"op": "text", "title": "No remote connections", "text": "`r a` makes one here (SFTP, FTP, an rclone remote, a mount).\nThe remotes of `rclone config` are listed too."}]),
+        );
     }
     let items: Vec<Value> = list
         .iter()

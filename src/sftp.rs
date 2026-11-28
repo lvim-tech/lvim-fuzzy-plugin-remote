@@ -94,7 +94,8 @@ fn connect(name: &str, def: &Value) -> Result<Conn, String> {
     if g.proxied {
         return Err(format!("remote `{name}`: `{host_arg}` goes through a ProxyJump / ProxyCommand — use the `mount` (sshfs) or `rclone` engine for it"));
     }
-    let hostname = def["host"].as_str().map(|h| g.hostname.clone().unwrap_or_else(|| h.to_string())).or(g.hostname.clone()).unwrap_or_else(|| host_arg.to_string());
+    let hostname =
+        def["host"].as_str().map(|h| g.hostname.clone().unwrap_or_else(|| h.to_string())).or(g.hostname.clone()).unwrap_or_else(|| host_arg.to_string());
     let port = def["port"].as_u64().map(|p| p as u16).or(g.port).unwrap_or(22);
     let user = def["user"].as_str().map(str::to_string).or(g.user.clone()).or_else(|| std::env::var("USER").ok()).unwrap_or_default();
     let timeout = Duration::from_secs(def["connect_timeout"].as_u64().unwrap_or(8));
@@ -114,7 +115,8 @@ fn connect(name: &str, def: &Value) -> Result<Conn, String> {
 
 fn check_host_key(sess: &Session, host: &str, port: u16, g: &SshConfig, def: &Value) -> Result<(), String> {
     let mut kh = sess.known_hosts().map_err(|e| e.to_string())?;
-    let files: Vec<PathBuf> = if g.known_hosts.is_empty() { vec![home_dir().join(".ssh/known_hosts")] } else { g.known_hosts.iter().map(|f| tilde(f)).collect() };
+    let files: Vec<PathBuf> =
+        if g.known_hosts.is_empty() { vec![home_dir().join(".ssh/known_hosts")] } else { g.known_hosts.iter().map(|f| tilde(f)).collect() };
     for f in files.iter().filter(|f| f.exists()) {
         let _ = kh.read_file(f, KnownHostFileKind::OpenSSH);
     }
@@ -382,7 +384,8 @@ pub fn list(name: &str, def: &Value, path: &str) -> Result<(Vec<Entry>, String),
     with(name, def, |c| {
         let dir = abs(c, path);
         let v = c.sftp.readdir(&dir)?;
-        let entries = v.iter().filter(|(p, _)| !matches!(p.file_name().and_then(|n| n.to_str()), Some(".") | Some(".."))).map(|(p, st)| entry_of(c, p, st)).collect();
+        let entries =
+            v.iter().filter(|(p, _)| !matches!(p.file_name().and_then(|n| n.to_str()), Some(".") | Some(".."))).map(|(p, st)| entry_of(c, p, st)).collect();
         Ok((entries, dir.to_string_lossy().into_owned()))
     })
 }
@@ -443,7 +446,14 @@ pub fn chown(name: &str, def: &Value, path: &str, uid: Option<u32>, gid: Option<
         let p = abs(c, path);
         // the server wants both ids: the one not given stays what it is
         let cur = c.sftp.lstat(&p)?;
-        let stat = ssh2::FileStat { size: None, uid: Some(uid.or(cur.uid).unwrap_or(0)), gid: Some(gid.or(cur.gid).unwrap_or(0)), perm: None, atime: None, mtime: None };
+        let stat = ssh2::FileStat {
+            size: None,
+            uid: Some(uid.or(cur.uid).unwrap_or(0)),
+            gid: Some(gid.or(cur.gid).unwrap_or(0)),
+            perm: None,
+            atime: None,
+            mtime: None,
+        };
         Ok(c.sftp.setstat(&p, stat)?)
     })
 }
@@ -562,7 +572,9 @@ mod tests {
 
     #[test]
     fn ssh_g_is_read() {
-        let c = parse_ssh_g("host work\nhostname work.example.org\nport 2222\nuser me\nidentityfile ~/.ssh/id_a\nidentityfile ~/.ssh/id_b\nuserknownhostsfile ~/.ssh/known_hosts ~/.ssh/known_hosts2\nproxyjump none\n");
+        let c = parse_ssh_g(
+            "host work\nhostname work.example.org\nport 2222\nuser me\nidentityfile ~/.ssh/id_a\nidentityfile ~/.ssh/id_b\nuserknownhostsfile ~/.ssh/known_hosts ~/.ssh/known_hosts2\nproxyjump none\n",
+        );
         assert_eq!(c.hostname.as_deref(), Some("work.example.org"));
         assert_eq!((c.port, c.user.as_deref()), (Some(2222), Some("me")));
         assert_eq!(c.identity, vec!["~/.ssh/id_a", "~/.ssh/id_b"]);
